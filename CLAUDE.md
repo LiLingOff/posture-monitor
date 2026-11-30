@@ -24,7 +24,7 @@
 ## 動手之前
 
 ```bash
-python -m pytest -q          # 2026-11-26 是 1163 個
+python -m pytest -q          # 2026-12-01 是 1168 個
 python -m pyflakes posture.py src/**/*.py tests/*.py
 ```
 

@@ -482,6 +482,13 @@ class ExistingSegment:
     desk_level: str | None = None
     # 標頭裡的 trip_id。同一趟的段共用一個，用來認 upright 是哪一趟量的。
     trip_id: str | None = None
+    # 相對參考方位角轉了多少（`trips.turned_deg`，與 cohort 同一條規則）。算不出來是 None。
+    # 超過 TURN_LIMIT_DEG 的段 cohort 會作廢，列表與接續就不能再報「完成」。
+    turned_deg: float | None = None
+
+    @property
+    def turned(self) -> bool:
+        return self.turned_deg is not None and abs(self.turned_deg) > TURN_LIMIT_DEG
 
 
 def segment_key(condition: str, target: float | None) -> str:
@@ -531,6 +538,13 @@ class TripProgress:
     present: tuple[str, ...]
     missing: tuple[str, ...]
     high_skip: tuple[str, ...]        # 「right-shoulder-up #1 略過 17%」
+    # 「tilt-right 30° #2 轉身 −23° 作廢」。自然坐不列：只有第一次算數，重量也補不回來。
+    turned: tuple[str, ...] = ()
+
+    @property
+    def needs_redo(self) -> tuple[str, ...]:
+        """建議重量的理由：略過率偏高或轉身作廢。"""
+        return self.high_skip + self.turned
 
     @property
     def done(self) -> bool:
@@ -577,7 +591,11 @@ def trip_progress(plan: Plan, segments) -> list[TripProgress]:
             for k in own
             if k in latest and latest[k].rejection_rate is not None
             and latest[k].rejection_rate > REJECTION_LIMIT)
-        out.append(TripProgress(trip, present, missing, high))
+        turned = tuple(
+            f"{_label(k)} #{latest[k].trial} 轉身 {latest[k].turned_deg:+.0f}° 作廢"
+            for k in own
+            if k in latest and not is_natural(k) and latest[k].turned)
+        out.append(TripProgress(trip, present, missing, high, turned))
     return out
 
 
@@ -598,7 +616,7 @@ def without_measured_natural(trip: PlanTrip, segments) -> PlanTrip:
 def next_trips(progress: list[TripProgress]) -> tuple[list[str], list[str], list[str]]:
     """還要做的趟：(沒做完的, 做完但建議重量的, 兩者合起來照計畫順序)。"""
     todo = [p.trip.trip_id for p in progress if not p.done]
-    redo = [p.trip.trip_id for p in progress if p.done and p.high_skip]
+    redo = [p.trip.trip_id for p in progress if p.done and p.needs_redo]
     both = [p.trip.trip_id for p in progress
             if p.trip.trip_id in todo or p.trip.trip_id in redo]
     return todo, redo, both
@@ -619,8 +637,8 @@ def resume_lines(plan: Plan, progress: list[TripProgress], subject: str,
             state = "做完了"
         else:
             state = f"沒做完，還缺 {'、'.join(p.missing)}"
-        if p.high_skip:
-            state += f"；{'、'.join(p.high_skip)}，建議整趟重量"
+        if p.needs_redo:
+            state += f"；{'、'.join(p.needs_redo)}，建議整趟重量"
         lines.append(f"  ・{name}：{state}")
 
     todo, redo, both = next_trips(progress)
@@ -664,7 +682,7 @@ def _trip_state(p: TripProgress) -> str:
         return "未做"
     if not p.done:
         return "未完"
-    return "重量" if p.high_skip else "完成"
+    return "重量" if p.needs_redo else "完成"
 
 
 def subjects_text(plan: Plan, rows: Sequence[SubjectRow],
@@ -673,8 +691,8 @@ def subjects_text(plan: Plan, rows: Sequence[SubjectRow],
 
     欄位照計畫檔（A 組）的趟序；B 組的人先換成他自己的順序再算進度，
     段落身分（tilt-left@10）才對得上，顯示時再按 A 組的欄位擺。
-    「完成」只看段落在不在與略過率，不看轉身作廢；那要比對同趟的參考方位角，
-    是 cohort 才算的，所以最後一行提醒以 cohort 為準。
+    「完成」看段落在不在、略過率與轉身作廢（`ExistingSegment.turned_deg`，與 cohort
+    同一條規則，2026-12-01 加上：之前只看略過率，P01 側傾 B 兩段都轉身作廢仍報完成）。
     """
     command = command or "python posture.py run-plan"
     counts = {}
@@ -695,7 +713,7 @@ def subjects_text(plan: Plan, rows: Sequence[SubjectRow],
         for p in progress:
             if p.started and not p.done:
                 notes.append(f"{p.trip.trip_id} 缺 {'、'.join(p.missing)}")
-            notes.extend(p.high_skip)
+            notes.extend(p.needs_redo)
         when = row.last_measured.strftime("%m-%d %H:%M") if row.last_measured else "—"
         table.append([row.subject, row.group, *[_trip_state(by_id[c]) for c in columns],
                       when, "；".join(notes)])
@@ -705,7 +723,7 @@ def subjects_text(plan: Plan, rows: Sequence[SubjectRow],
                 f"  {command} --subject {row.subject} --trips {','.join(todo)}")
         if redo:
             todo_lines.append(
-                f"  {row.subject}  另有略過率偏高、建議重量的趟：{'、'.join(redo)}"
+                f"  {row.subject}  另有略過率偏高或轉身作廢、建議重量的趟：{'、'.join(redo)}"
                 "（重量趟 1 時自然坐會自動略過）")
     if table:
         widths = [max(_width(r[i]) for r in [header, *table]) for i in range(len(header))]
@@ -719,7 +737,7 @@ def subjects_text(plan: Plan, rows: Sequence[SubjectRow],
     if unregistered:
         lines += ["", "沒有登記組別的資料夾（多半是測試資料，不列入）："
                   + "、".join(unregistered)]
-    lines += ["", "「完成」只看段落在不在與略過率，轉身作廢要看 cohort 的報告。"]
+    lines += ["", "「完成」看段落在不在、略過率與轉身作廢；誤差與統計以 cohort 的報告為準。"]
     return "\n".join(lines)
 
 

@@ -91,7 +91,7 @@ def test_last_measured_time_and_unregistered_folders_are_shown():
     assert "11-23 19:14" in text
     assert "S01、P04" in text
     assert "A 組 1 人" in text
-    assert "轉身作廢要看 cohort" in text
+    assert "「完成」看段落在不在、略過率與轉身作廢" in text
 
 
 def test_no_registered_subject_still_prints_a_sentence():
@@ -150,3 +150,68 @@ def test_a_registered_subject_with_no_folder_is_still_listed(tmp_path, capsys):
     assert "A 組 1 人、B 組 1 人" in out
     assert _line_for(out, "P09").split()[:6] == ["P09", "B", "未做", "未做", "未做", "未做"]
     assert "--subject P09 --trips trip1,tiltB,tiltA,trip4" in out
+
+
+# ---- 轉身作廢（2026-12-01）：之前只看略過率，轉身的段仍報「完成」 --------------
+
+def _turned(condition, trial=1, target=None, turn=0.0):
+    return ExistingSegment(condition, trial, 0.0, target, None, None, turn)
+
+
+DONE_ALL = TRIP1 + TRIP4 + TILT_A
+
+
+def test_a_turned_tilt_segment_marks_the_trip_redo_not_done():
+    # P01 11-26：側傾 B 兩段都轉身作廢，subjects 卻顯示「完成」。
+    segments = DONE_ALL + [_turned("tilt-right", 2, 30.0, -23.0),
+                           _turned("tilt-left", 2, 10.0, 4.0)]
+    text = subjects_text(PLAN, [_row("P01", "A", segments)])
+    row = _line_for(text, "P01")
+    assert "重量" in row
+    assert "tilt-right 30° #2 轉身 -23° 作廢" in row
+    assert "建議重量的趟：tiltB" in text
+
+
+def test_a_turn_within_the_limit_is_still_done():
+    segments = DONE_ALL + [_turned("tilt-right", 2, 30.0, -9.9),
+                           _turned("tilt-left", 2, 10.0, 9.9)]
+    text = subjects_text(PLAN, [_row("S9", "A", segments)])
+    assert "每一趟都做完了" in text
+
+
+def test_a_turned_natural_is_not_asked_to_be_redone():
+    # 自然坐只有第一次算數，重量也補不回來，所以不提示。
+    segments = [_turned("natural", 1, None, 15.0)] + DONE_ALL[1:] + [
+        _seg("tilt-right", 2, 0.0, 30.0), _seg("tilt-left", 2, 0.0, 10.0)]
+    text = subjects_text(PLAN, [_row("S9", "A", segments)])
+    assert "每一趟都做完了" in text and "轉身" not in _line_for(text, "S9")
+
+
+def test_resume_lines_also_suggest_redoing_a_turned_trip():
+    segments = DONE_ALL + [_turned("tilt-right", 2, 30.0, 0.0),
+                           _turned("tilt-left", 2, 10.0, 12.0)]
+    progress = trip_progress(plan_for_order(PLAN, "A"), segments)
+    text = "\n".join(resume_lines(PLAN, progress, "S9", "python posture.py run-plan --subject S9"))
+    assert "tilt-left 10° #2 轉身 +12° 作廢，建議整趟重量" in text
+    assert "--trips tiltB" in text
+    assert next_trips(progress)[1] == ["tiltB"]
+
+
+def test_the_command_reads_the_turn_from_the_csv_files(tmp_path, capsys):
+    # 與 cohort 同一條規則：有基準的段落對標頭的 baseline_azimuth_deg。
+    from test_trips import _write
+    folder = tmp_path / "data" / "sessions" / "S9"
+    base = (0.0, 0.0, 45.0)
+    _write(folder, "upright-1.csv", subject="S9", trip="tiltB", baseline=base,
+           azimuth=45.0)
+    _write(folder, "tilt-right-1.csv", subject="S9", condition="tilt-right", trip="tiltB",
+           baseline=base, azimuth=20.0, extra={"target_angle_deg": 30})
+    _write(folder, "tilt-left-1.csv", subject="S9", condition="tilt-left", trip="tiltB",
+           baseline=base, azimuth=47.0, extra={"target_angle_deg": 10})
+    (tmp_path / "data" / "order_groups.csv").write_text("subject,group\nS9,A\n",
+                                                        encoding="utf-8")
+    posture._run_subjects(SimpleNamespace(plan=Path("plans/selftest.json"),
+                                          out_dir=tmp_path / "data" / "sessions"))
+    row = _line_for(capsys.readouterr().out, "S9")
+    assert "tilt-right 30° #1 轉身 -25° 作廢" in row
+    assert "tilt-left 10°" not in row

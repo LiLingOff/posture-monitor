@@ -74,7 +74,8 @@ from geometry.triangulation import triangulate_points  # noqa: E402
 from geometry.kinovea import (KinoveaImportError, export_summary,  # noqa: E402
                               import_report)
 from geometry.trip_report import trip_csvs, trip_sections  # noqa: E402
-from geometry.trips import read_groups  # noqa: E402
+from geometry.trips import read_groups, turned_deg  # noqa: E402
+from geometry.trips import trips as trip_index  # noqa: E402
 from geometry.live_report import (elapsed_text, live_line,  # noqa: E402
                                   monitor_line, study_summary_lines,
                                   summary_lines, transition_lines)
@@ -1995,28 +1996,43 @@ def _existing_segments(folder: Path) -> list[ExistingSegment]:
     """這位受試者資料夾裡已經有的段落。作廢的段落另外搬走了，不在這裡。"""
     if not folder.is_dir():
         return []
-    out = []
+    found = []
     for path in sorted(folder.glob("*.csv")):
         match = _SEGMENT_NAME.fullmatch(path.name)
         if match is None:
             continue
-        rate = None
-        target = None
-        desk = None
-        trip_id = None
         try:
             summary = analyse_session(path)
+        except Exception:
+            # 讀壞的檔一樣算「有這一段」，只是不知道略過率、目標角度、桌面條件與轉身。
+            summary = None
+        found.append((match, summary))
+    # 轉身要拿同一趟的參考方位角比，所以整個資料夾讀完再算（與 cohort 同一條規則）。
+    # 轉身只是附加資訊：算不出來時照舊列出段落，不讓列表本身失敗。
+    summaries = [s for _, s in found if s is not None]
+    try:
+        index = trip_index(summaries)
+    except Exception:
+        index = {}
+    out = []
+    for match, summary in found:
+        rate = target = desk = trip_id = turn = None
+        if summary is not None:
             if summary.frames:
                 rate = (summary.frames - summary.usable) / summary.frames
             raw = summary.meta.get("target_angle_deg")
-            target = float(raw) if raw not in (None, "") else None
+            try:
+                target = float(raw) if raw not in (None, "") else None
+            except ValueError:
+                target = None
             desk = summary.meta.get("desk_level") or None
             trip_id = summary.meta.get("trip_id") or None
-        except Exception:
-            # 讀壞的檔一樣算「有這一段」，只是不知道略過率、目標角度與桌面條件。
-            pass
+            try:
+                turn = turned_deg(summary, index)
+            except Exception:
+                turn = None
         out.append(ExistingSegment(match["condition"], int(match["trial"]), rate,
-                                   target, desk, trip_id))
+                                   target, desk, trip_id, turn))
     return out
 
 
