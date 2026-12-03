@@ -868,6 +868,74 @@ def test_trips_are_picked_by_id_in_plan_order():
         select_trips(plan, " , ")
 
 
+# ---- 側傾只補一邊：--trips tiltB:right（2026-12-03）-----------------------------
+#
+# 側傾 B 有一邊轉身作廢時，整趟重量要多花一半時間（再取一次基準、再量另一邊）。
+# 「趟次:邊」只留那一邊的側傾與端正坐，角度對到那一邊自己的目標。
+
+def test_a_trip_can_be_cut_down_to_one_side():
+    from geometry.run_plan import plan_for_order
+    plan = load_plan(PLAN)
+    (right,) = select_trips(plan, "tiltB:right")
+    assert right.trip_id == "tiltB"
+    assert right.conditions == ("upright", "tilt-right")
+    assert right.target_angles == (30.0,)
+    (left,) = select_trips(plan, "tiltB:left")
+    assert left.conditions == ("upright", "tilt-left")
+    assert left.target_angles == (10.0,)
+    # B 組的順序是右傾在前，角度要跟著姿勢走，不是跟著位置。
+    plan_b = plan_for_order(plan, "B")
+    (left_b,) = select_trips(plan_b, "tiltB:left")
+    assert left_b.conditions == ("upright", "tilt-left")
+    assert left_b.target_angles == (10.0,)
+    (right_b,) = select_trips(plan_b, "tiltA:right")
+    assert right_b.target_angles == (20.0,)
+
+
+def test_one_side_accepts_the_full_posture_name_and_mixes_with_other_trips():
+    plan = load_plan(PLAN)
+    picked = select_trips(plan, "tiltB:tilt-left, trip4")
+    assert [t.trip_id for t in picked] == ["trip4", "tiltB"]
+    assert picked[1].conditions == ("upright", "tilt-left")
+    assert picked[0].conditions == ("upright", "left-shoulder-up", "right-shoulder-up")
+
+
+def test_naming_the_whole_trip_wins_over_one_side():
+    plan = load_plan(PLAN)
+    (whole,) = select_trips(plan, "tiltB,tiltB:right")
+    assert whole.conditions == ("upright", "tilt-left", "tilt-right")
+    (both,) = select_trips(plan, "tiltB:left,tiltB:right")
+    assert both.conditions == ("upright", "tilt-left", "tilt-right")
+    assert both.target_angles == (10.0, 30.0)
+
+
+def test_one_side_titles_say_which_side_is_measured():
+    (right,) = select_trips(load_plan(PLAN), "tiltB:right")
+    assert "只量 tilt-right 30°" in right.title
+
+
+def test_one_side_errors_are_caught_before_the_camera():
+    plan = load_plan(PLAN)
+    with pytest.raises(ValueError, match="沒有側傾"):
+        select_trips(plan, "trip4:right")
+    with pytest.raises(ValueError, match="left、right"):
+        select_trips(plan, "tiltB:up")
+    with pytest.raises(ValueError, match="left、right"):
+        select_trips(plan, "tiltB:")
+    with pytest.raises(ValueError, match="沒有 trip9"):
+        select_trips(plan, "trip9:left")
+
+
+def test_one_side_makes_a_study_command_with_a_single_tilt():
+    plan = load_plan(PLAN)
+    (right,) = select_trips(plan, "tiltB:right")
+    argv = trip_argv(plan, right, "S02", None)
+    assert argv[argv.index("--conditions") + 1] == "upright,tilt-right"
+    assert argv[argv.index("--target-angle-deg") + 1] == "30"
+    assert estimated_minutes(plan, right) < estimated_minutes(
+        plan, select_trips(plan, "tiltB")[0])
+
+
 def _like_P01():
     """P01 那天：趟 1、趟 4 量完，右肩高略過 17%，側傾還沒開始就中斷。"""
     rate = {"right-shoulder-up": 0.17}
@@ -954,4 +1022,17 @@ def test_trips_runs_only_the_named_trip_and_keeps_numbering(tmp_path, monkeypatc
         "upright-4.csv", "tilt-left-1.csv", "tilt-right-1.csv"]
     out = capsys.readouterr().out
     assert "共 1 趟" in out
+    assert not any(answers.values())
+
+
+def test_trips_with_a_side_measures_only_that_side(tmp_path, monkeypatch, capsys):
+    folder = tmp_path / "sessions" / "S02"
+    for name in ("natural-1.csv", "upright-1.csv", "upright-2.csv", "upright-3.csv",
+                 "left-shoulder-up-1.csv", "right-shoulder-up-1.csv"):
+        _write_segment(folder, name)
+    studio = _Studio()
+    answers = {"桌面高減手肘高": ["0"], "對嗎": ["y"], "量角器": ["30", "30"]}
+    _patch(monkeypatch, studio, answers)
+    posture._run_plan(_plan_args(tmp_path, PLAN, trips="tiltB:right"))
+    assert [r[0] for r in studio.records] == ["upright-4.csv", "tilt-right-1.csv"]
     assert not any(answers.values())

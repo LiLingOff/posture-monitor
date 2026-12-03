@@ -2560,6 +2560,7 @@ def build_parser() -> argparse.ArgumentParser:
                                 "只有已經量過、還沒登記的人要補登記時才用")
             p.add_argument("--trips", default=None,
                            help="只跑這幾趟，用計畫檔裡的 id、逗號分隔，例如 --trips trip4,tiltA。"
+                                "側傾只補一邊就在趟次後面加 :left 或 :right，例如 --trips tiltB:right。"
                                 "同一個代號已經有資料時一定要給，程式會先列出每一趟的狀況")
         if name in ("live", "monitor"):
             p.add_argument("--baseline", type=Path, default=None,

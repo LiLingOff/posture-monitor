@@ -455,17 +455,80 @@ def describe_offset(value: float) -> str:
 # 要人判斷（例如做完了但有一段建議重量），程式猜錯的話現場不會有人發現。
 # 改成同一個代號已經有資料時先停下來，列出每一趟的狀況與下一步該打的指令。
 
+_SIDES = {"left": "tilt-left", "right": "tilt-right"}
+
+
+def _side_condition(trip_id: str, side_text: str) -> str:
+    """`left`、`right`（或完整的 `tilt-left`、`tilt-right`）→ 姿勢名稱。"""
+    side = side_text.strip().lower()
+    if side.startswith("tilt-"):
+        side = side[len("tilt-"):]
+    if side not in _SIDES:
+        raise ValueError(f"--trips {trip_id}:{side_text} 的邊要寫 left、right"
+                         f"（例如 --trips {trip_id}:right）")
+    return _SIDES[side]
+
+
+def _keep_sides(trip: PlanTrip, conditions: set[str]) -> PlanTrip:
+    """只留指定那幾邊的側傾，端正坐等其他段照舊。角度跟著姿勢走：
+    B 組的右傾排在左傾前面，不能按位置去對。"""
+    if not trip.tilts:
+        raise ValueError(f"趟次 {trip.trip_id} 沒有側傾，不能只選一邊")
+    # 自然坐（before）理論上不會是側傾；萬一是，角度的位置要先把它算進去。
+    index = sum(1 for c in trip.before if is_tilt(c))
+    kept, angles = [], []
+    for condition in trip.conditions:
+        if not is_tilt(condition):
+            kept.append(condition)
+            continue
+        angle = trip.target_angles[index] if index < len(trip.target_angles) else None
+        index += 1
+        if condition in conditions:
+            kept.append(condition)
+            if angle is not None:
+                angles.append(angle)
+    if not any(is_tilt(c) for c in kept):
+        raise ValueError(f"趟次 {trip.trip_id} 沒有 {'、'.join(sorted(conditions))} 這一段")
+    title = trip.title
+    tilts = [c for c in kept if is_tilt(c)]
+    if len(tilts) < trip.tilts and len(tilts) == 1 and angles:
+        title += f"（只量 {tilts[0]} {angles[0]:g}°）"
+    return replace(trip, conditions=tuple(kept), target_angles=tuple(angles), title=title)
+
+
 def select_trips(plan: Plan, text: str) -> tuple[PlanTrip, ...]:
-    """`--trips trip4,tiltA` → 計畫裡的那幾趟，照計畫檔的順序。"""
+    """`--trips trip4,tiltA` → 計畫裡的那幾趟，照計畫檔的順序。
+
+    `tiltB:right` 只量那一趟的右傾（`tiltB:left` 同理）：側傾 B 有一邊轉身作廢時，
+    不必連另一邊整趟重量。同一趟寫整趟又寫單邊時，整趟優先。
+    """
     wanted = [part.strip() for part in text.split(",") if part.strip()]
     if not wanted:
         raise ValueError("--trips 是空的，例如 --trips tiltA")
     known = [t.trip_id for t in plan.trips]
-    unknown = [w for w in wanted if w not in known]
+    whole: set[str] = set()
+    sides: dict[str, list[str]] = {}
+    unknown = []
+    for item in wanted:
+        trip_id, colon, side = item.partition(":")
+        trip_id = trip_id.strip()
+        if trip_id not in known:
+            unknown.append(trip_id)
+        elif colon:
+            sides.setdefault(trip_id, []).append(side)
+        else:
+            whole.add(trip_id)
     if unknown:
         raise ValueError(f"計畫裡沒有 {'、'.join(unknown)}；"
                          f"可以用的有 {'、'.join(known)}")
-    return tuple(t for t in plan.trips if t.trip_id in wanted)
+    out = []
+    for trip in plan.trips:
+        if trip.trip_id in whole:
+            out.append(trip)
+        elif trip.trip_id in sides:
+            conditions = {_side_condition(trip.trip_id, s) for s in sides[trip.trip_id]}
+            out.append(_keep_sides(trip, conditions))
+    return tuple(out)
 
 
 @dataclass(frozen=True)
